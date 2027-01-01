@@ -1,0 +1,753 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#000000">
+<!-- OpenStreetMap liefert Kacheln nur mit Referer, deshalb hier nicht "no-referrer" eintragen. -->
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<!-- Erlaubt sind nur diese Seite, die beiden Leaflet-CDNs und die OSM-Kacheln. Alles andere blockt der Browser. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; script-src 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com; style-src 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com; base-uri 'none'; form-action 'none'">
+<title>Restaurants in der Nähe</title>
+<link rel="icon" href="data:,">
+<style>
+/* Ausgelegt für Chromium ab Version 79 (Tesla MCU2): kein flex-gap, kein inset, kein :has() */
+:root {
+  --panel: #17191c;
+  --panel-hi: #2a2e34;
+  --text: #fff;
+  --soft: #bcc2cb;
+  --sign: #1557bd;      /* Blau der Autobahnschilder: Nummern und Pins */
+  --open: #35d07f;
+  --soon: #ffb224;
+  --shut: #ff7468;
+  --star: #ffc53d;
+  --me: #e5383b;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+[hidden] { display: none !important; }
+html { height: 100%; font-size: 26px; font-size: clamp(16px, 2.17vw, 26px); color-scheme: dark; }
+body {
+  height: 100%; overflow: hidden; background: #000; color: var(--text);
+  font-family: "Universal Sans Text", Gotham, Inter, Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  line-height: 1.3; -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none; user-select: none;
+}
+button { font: inherit; color: inherit; border: 0; cursor: pointer; touch-action: manipulation; }
+:focus { outline: none; }
+:focus-visible { outline: .16rem solid #fff; outline-offset: .12rem; }
+.ico { width: 1.5rem; height: 1.5rem; flex: none; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---------- Aufteilung ---------- */
+.app {
+  height: 100%; display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto 40% minmax(0, 1fr);
+  grid-template-areas: "top" "map" "list";
+}
+@media (orientation: landscape) {
+  .app {
+    grid-template-columns: 42% minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-areas: "map top" "map list";
+  }
+}
+.app.no-map, .app.blank { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+.app.no-map { grid-template-areas: "top" "list"; }
+.app.blank { grid-template-areas: "top" "empty"; }
+.app.no-map .map, .app.blank .map, .app.blank .list, .app:not(.blank) .empty { display: none; }
+
+/* ---------- Kopf ---------- */
+.top { grid-area: top; display: flex; align-items: center; justify-content: space-between; padding: .75rem .8rem .75rem 1.1rem; }
+.top-text { min-width: 0; margin-right: 1rem; }
+.top h1 { font-size: 1.95rem; font-weight: 600; line-height: 1.15; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.when { margin-top: .15rem; font-size: 1.15rem; color: var(--soft); }
+.when b { color: var(--text); font-weight: 600; margin-right: .45rem; }
+.when > * { display: inline-block; }
+.when .net { color: var(--soon); margin-left: .45rem; }
+.reload {
+  flex: none; display: flex; align-items: center; justify-content: center;
+  min-width: 10.4rem; height: 3.7rem; padding: 0 1.2rem;
+  border-radius: .7rem; background: var(--panel-hi); font-size: 1.2rem; font-weight: 600;
+}
+.reload .ico { margin-right: .6rem; }
+.reload:active, .map-tools button:active { background: #464c55; }
+.reload.busy .ico { animation: spin .9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ---------- Nummernschild: gleiche Form in Liste und Karte ---------- */
+.plate {
+  display: flex; align-items: center; justify-content: center;
+  background: var(--sign); color: #fff; border: solid #fff;
+  font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums;
+}
+.is-on .plate { background: #fff; color: #0b3f92; border-color: var(--sign); }
+
+/* ---------- Karte ---------- */
+.map { grid-area: map; position: relative; background: #101214; }
+#map { position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: 0; background: #101214; font: inherit; }
+#map .leaflet-control-attribution { padding: .1rem .45rem; background: rgba(0, 0, 0, .72); color: #d5d9df; font-size: .64rem; line-height: 1.5; }
+#map .leaflet-control-attribution a { color: inherit; }
+.map-hint { position: absolute; top: 50%; left: 50%; width: 80%; transform: translate(-50%, -50%); text-align: center; color: var(--soft); font-size: 1.1rem; }
+.map-tools { position: absolute; right: .7rem; bottom: .7rem; z-index: 1; }
+.map-tools button {
+  display: flex; align-items: center; justify-content: center;
+  width: 3.1rem; height: 3.1rem; margin-top: .5rem;
+  border-radius: .7rem; background: var(--panel-hi);
+}
+.pin, .me { width: 0; height: 0; }
+.pin-stem { position: absolute; left: 0; top: -.09rem; width: var(--len); height: .18rem; background: #fff; transform: rotate(var(--turn)); transform-origin: 0 50%; }
+.pin-dot { position: absolute; left: -.28rem; top: -.28rem; width: .56rem; height: .56rem; border-radius: 50%; background: #fff; }
+.pin .plate {
+  position: absolute; left: -1.2rem; top: -1.2rem; width: 2.4rem; height: 2.4rem;
+  border-width: .13rem; border-radius: .5rem; font-size: 1.55rem;
+  box-shadow: 0 0 0 .1rem var(--sign), 0 .2rem .6rem rgba(0, 0, 0, .6);
+  transform: translate(var(--x), var(--y)); transition: transform .18s;
+}
+.pin.is-on .plate { transform: translate(var(--x), var(--y)) scale(1.32); box-shadow: 0 0 0 .14rem #fff, 0 .2rem .8rem rgba(0, 0, 0, .7); }
+.me-dot {
+  position: absolute; left: -.85rem; top: -.85rem; width: 1.7rem; height: 1.7rem;
+  display: flex; align-items: center; justify-content: center;
+  border: .14rem solid #fff; border-radius: 50%; background: var(--me); box-shadow: 0 0 0 .5rem rgba(229, 56, 59, .28);
+}
+.me-dot .ico { width: 1rem; height: 1rem; margin-top: -.1rem; fill: #fff; stroke: none; }
+
+/* ---------- Liste ---------- */
+.list { grid-area: list; position: relative; overflow-y: auto; overscroll-behavior: contain; padding: .8rem .8rem 1.2rem; }
+.list::-webkit-scrollbar { width: .55rem; }
+.list::-webkit-scrollbar-thumb { background: #4a5059; border-radius: .3rem; }
+.list h2 { padding: 0 .3rem .65rem; font-size: 1.08rem; font-weight: 500; color: var(--soft); }
+.list ol { list-style: none; }
+.card {
+  display: grid; column-gap: 1.1rem; align-items: start;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: "no name go" "no facts go" "no hours hours" "no value value" "no addr addr";
+  margin-bottom: .55rem; padding: 1rem 1.1rem 1rem 1rem;
+  border-radius: .8rem; background: var(--panel); cursor: pointer; touch-action: manipulation;
+}
+.card:active { background: #22252a; }
+.card.is-on { background: #22262d; box-shadow: inset 0 0 0 .16rem #fff; }
+.card .plate { grid-area: no; width: 5.2rem; height: 5.2rem; margin: .14rem; border-width: .18rem; border-radius: 1rem; font-size: 3.7rem; box-shadow: 0 0 0 .14rem var(--sign); }
+.name { grid-area: name; font-size: 1.55rem; font-weight: 600; line-height: 1.18; overflow-wrap: break-word; }
+.go { grid-area: go; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.go b { display: block; font-size: 1.75rem; font-weight: 600; line-height: 1.1; }
+.go span { font-size: 1.15rem; color: var(--soft); }
+.facts { grid-area: facts; display: flex; flex-wrap: wrap; align-items: center; margin-top: .3rem; font-size: 1.12rem; }
+.facts > * { margin: 0 1.1rem .1rem 0; }
+.rate { display: flex; align-items: center; }
+.stars {
+  width: 6.5rem; height: 1.3rem; margin-right: .45rem;
+  background: linear-gradient(90deg, var(--star) var(--fill), #565c66 0);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 1.6l3.2 6.6 7.2 1-5.2 5.1 1.2 7.2-6.4-3.4-6.4 3.4 1.2-7.2L1.6 9.2l7.2-1z'/%3E%3C/svg%3E") 0 0 / 20% 100% repeat-x;
+}
+.rate b { font-size: 1.25rem; margin-right: .45rem; }
+.rate span:last-child { color: var(--soft); }
+.price { font-weight: 700; letter-spacing: .04em; }
+.price i { font-style: normal; color: #636a75; }
+.hours { grid-area: hours; display: flex; flex-wrap: wrap; align-items: center; margin-top: .45rem; font-size: 1.08rem; font-variant-numeric: tabular-nums; }
+.hours > * { margin: 0 .65rem .2rem 0; }
+.facts, .hours { margin-right: -.65rem; }
+.state { padding: .22rem .7rem; border-radius: .4rem; background: #4a5059; font-weight: 700; }
+.state.open { background: var(--open); color: #000; }
+.state.soon { background: var(--soon); color: #000; }
+.state.shut { background: var(--shut); color: #000; }
+.until { font-weight: 600; }
+.today { color: var(--soft); }
+.value { grid-area: value; margin-top: .3rem; font-size: 1.1rem; }
+.addr { grid-area: addr; margin-top: .2rem; font-size: 1.05rem; color: var(--soft); }
+
+/* Schmale Liste: Querformat bis 1700 px (auch halber Tesla-Bildschirm) und Handy */
+@media (orientation: landscape) and (max-width: 1700px) { .app { grid-template-columns: 38% minmax(0, 1fr); } }
+@media (orientation: landscape) and (max-width: 1700px), (max-width: 700px) {
+  .card {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas: "no name" "no go" "facts facts" "hours hours" "value value" "addr addr";
+  }
+  .card .plate { width: 4rem; height: 4rem; border-radius: .85rem; font-size: 2.8rem; }
+  .name { font-size: 1.4rem; }
+  .go { text-align: left; margin-top: .15rem; white-space: normal; }
+  .go b { display: inline; font-size: 1.35rem; margin-right: .6rem; }
+  .facts { margin-top: .55rem; }
+  .top h1 { font-size: 1.65rem; }
+  .reload { min-width: 9.6rem; padding: 0 .9rem; }
+}
+@media (max-width: 480px) {
+  .top h1 { font-size: 1.5rem; }
+  .when { font-size: 1rem; }
+  .reload { min-width: 8.4rem; height: 3.2rem; font-size: 1rem; }
+}
+
+/* ---------- Leerer Zustand ---------- */
+.empty { grid-area: empty; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 0 2rem 6rem; text-align: center; }
+.empty .plate { width: 7rem; height: 7rem; margin-bottom: 1.6rem; border-width: .24rem; border-radius: 1.3rem; box-shadow: 0 0 0 .2rem var(--sign); }
+.empty .ico { width: 4rem; height: 4rem; stroke-width: 2; }
+.empty h2 { max-width: 16em; font-size: 2rem; font-weight: 600; line-height: 1.25; }
+.empty p { max-width: 26em; margin-top: .8rem; font-size: 1.2rem; color: var(--soft); }
+
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } .reload.busy .ico { animation-duration: 3s; } }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-reload" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.6M20 4.5V11h-6.5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="i-all" viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></symbol>
+  <symbol id="i-me" viewBox="0 0 24 24"><path d="M12 2l8 19-8-4.5L4 21z"/></symbol>
+  <symbol id="i-food" viewBox="0 0 24 24"><path d="M4 3v5a3 3 0 0 0 6 0V3M7 3v18M17 13h-3V9c0-3 1-5 3-6v18"/></symbol>
+</svg>
+
+<div id="app" class="app no-map">
+  <header class="top">
+    <div class="top-text">
+      <h1 id="place">Restaurants in der Nähe</h1>
+      <p class="when"><b id="ago"></b><span id="at">Suche wird geladen …</span><span id="net" class="net" hidden>Keine Verbindung</span></p>
+    </div>
+    <button id="reload" class="reload" type="button"><svg class="ico" aria-hidden="true"><use href="#i-reload"/></svg><span id="reloadText">Neu laden</span></button>
+  </header>
+
+  <section class="map" aria-label="Karte">
+    <div id="map"></div>
+    <p id="mapHint" class="map-hint" hidden>Die Karte ist gerade nicht erreichbar. Die Liste funktioniert trotzdem.</p>
+    <div id="mapTools" class="map-tools" hidden>
+      <button id="zoomIn" type="button" aria-label="Vergrößern"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg></button>
+      <button id="zoomOut" type="button" aria-label="Verkleinern"><svg class="ico" aria-hidden="true"><use href="#i-minus"/></svg></button>
+      <button id="showAll" type="button" aria-label="Alle Restaurants zeigen"><svg class="ico" aria-hidden="true"><use href="#i-all"/></svg></button>
+    </div>
+  </section>
+
+  <main id="list" class="list">
+    <h2 id="note" hidden></h2>
+    <ol id="cards"></ol>
+  </main>
+
+  <section class="empty" role="status">
+    <div class="plate"><svg class="ico" aria-hidden="true"><use href="#i-food"/></svg></div>
+    <h2 id="emptyTitle"></h2>
+    <p id="emptyText"></p>
+  </section>
+</div>
+
+<template id="cardTpl">
+  <li>
+    <div class="card" role="button" tabindex="0" aria-pressed="false">
+      <b class="plate"></b>
+      <h3 class="name"></h3>
+      <p class="go"><b></b><span></span></p>
+      <p class="facts"><span class="rate"><i class="stars"></i><b></b><span></span></span><span class="price"></span><span class="food"></span></p>
+      <p class="hours"><span class="state"></span><span class="until"></span><span class="today"></span></p>
+      <p class="value"></p>
+      <p class="addr"></p>
+    </div>
+  </li>
+</template>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ---------- Einstellungen ---------- */
+  const DATA_URL = './latest.json';
+  const RELOAD_MS = 30000;   // automatisch neu laden
+  const SOON_MIN = 60;       // ab so vielen Restminuten gilt "Schließt bald"
+  const TILE_SCALE = 1.5;    // vergrößert die Kartenbeschriftung, 1 = Original
+  const LEAFLET = {
+    hosts: ['https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/', 'https://unpkg.com/leaflet@1.9.4/dist/'],
+    css: 'sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=',
+    js: 'sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo='
+  };
+
+  const MIN = 60000, DAY = 86400000;
+  const $ = id => document.getElementById(id);
+  const app = $('app'), list = $('list');
+
+  let search = null;      // angezeigte Suche
+  let searchKey = null;   // created_at der angezeigten Suche
+  let searchText = '';    // ihr Dateiinhalt
+  let rows = [];          // Elemente der Restaurantkarten
+  let active = -1;        // ausgewähltes Restaurant
+  let request = null;     // laufende Abfrage
+  let missing = 0;        // 404-Antworten in Folge
+
+  /* ---------- Werte aus dem JSON robust lesen ---------- */
+  const str = v => (v === null || v === undefined ? '' : String(v).trim());
+  const num = v => {
+    const n = typeof v === 'string' ? parseFloat(v.replace(',', '.')) : v;
+    return typeof n === 'number' && isFinite(n) ? n : null;
+  };
+  const point = p => {
+    const lat = p ? num(p.lat) : null, lng = p ? num(p.lng) : null;
+    return lat === null || lng === null || Math.abs(lat) > 90 || (!lat && !lng) ? null : [lat, lng];
+  };
+  const comma = (n, digits) => n.toFixed(digits).replace('.', ',');
+  const thousands = n => String(Math.round(n)).replace(/\B(?=(\d{3})+$)/g, '.');
+
+  // Uhrzeiten gelten in der Zeitzone aus created_at, unabhängig von der Uhr im Browser
+  function stamp(ms, offset) {
+    return { ms: ms, offset: offset, day: Math.floor((ms + offset * MIN) / DAY) * DAY - offset * MIN };
+  }
+  function readStamp(value) {
+    const ms = Date.parse(value);
+    if (!isFinite(ms)) return null;
+    const m = /([+-])(\d\d):?(\d\d)$/.exec(str(value));
+    const offset = m ? (m[1] === '-' ? -1 : 1) * (m[2] * 60 + Number(m[3])) : 0;
+    return stamp(ms, offset || -new Date(ms).getTimezoneOffset());
+  }
+  const clock = (ms, offset) => new Date(ms + offset * MIN).toISOString().slice(11, 16);
+  const date = (ms, offset) => new Date(ms + offset * MIN).toISOString().replace(/^\d+-(\d+)-(\d+).*/, '$2.$1.');
+
+  // "11:30–14:30, 17:30–22:00" wird zu [[690, 870], [1050, 1320]], unlesbarer Text zu null
+  function readHours(text) {
+    const s = text.toLowerCase();
+    if (/24\s*(h|std|stunden)|rund um die uhr/.test(s)) return [[0, 1440]];
+    const spans = [], re = /(\d{1,2})(?:[:.](\d\d))?\s*(?:uhr)?\s*(?:[-–—]|bis)\s*(\d{1,2})(?:[:.](\d\d))?/g;
+    let m;
+    while ((m = re.exec(s))) {
+      const from = m[1] * 60 + Number(m[2] || 0), to = m[3] * 60 + Number(m[4] || 0);
+      spans.push([from, to > from ? to : to + 1440]);
+    }
+    if (spans.length) return spans.sort((a, b) => a[0] - b[0]);
+    return /ruhetag|geschlossen/.test(s) ? [] : null;
+  }
+
+  function normalize(data) {
+    const when = readStamp(data.created_at);
+    const items = Array.isArray(data.restaurants) ? data.restaurants : [];
+    return {
+      place: str(data.query_location),
+      note: str(data.summary_note),
+      when: when,
+      base: when || stamp(Date.now(), -new Date().getTimezoneOffset()),
+      origin: point(data.origin),
+      items: items.filter(r => r && typeof r === 'object').map((r, i) => ({
+        no: num(r.nr) || i + 1,
+        name: str(r.name) || 'Ohne Namen',
+        food: str(r.cuisine),
+        rating: num(r.rating),
+        reviews: num(r.review_count),
+        price: Math.max(0, Math.min(4, Math.round(num(r.price_level) || 0))),
+        km: num(r.distance_km),
+        minutes: num(r.drive_minutes),
+        open: typeof r.open_now === 'boolean' ? r.open_now : null,
+        closes: /(\d{1,2})[:.](\d\d)/.exec(str(r.closes_at)),
+        hours: str(r.hours_today).replace(/\s*[-–—]\s*/g, '–'),
+        spans: readHours(str(r.hours_today)),
+        value: str(r.value_note),
+        address: str(r.address),
+        at: point(r)
+      })).sort((a, b) => a.no - b.no)
+    };
+  }
+
+  /* ---------- Geöffnet, geschlossen oder schließt bald ---------- */
+  // open_now gilt für den Moment der Suche. Passt hours_today dazu, rechnet die Seite damit live weiter,
+  // sonst zählen open_now und closes_at.
+  function openState(r, now) {
+    const base = search.base, outdated = now >= base.day + DAY;
+    const spans = (r.spans || []).map(s => [base.day + s[0] * MIN, base.day + s[1] * MIN]);
+    const spanAt = t => spans.find(s => t >= s[0] && t < s[1]);
+    let open = r.open, closes = null, opens = null;
+
+    if (r.spans && (r.open === null || r.open === Boolean(spanAt(base.ms)))) {
+      const span = spanAt(now), next = spans.find(s => s[0] > now);
+      open = Boolean(span);
+      if (span && span[1] - span[0] < DAY) closes = span[1];
+      if (!span && next) opens = next[0];
+    } else if (r.open && r.closes) {
+      closes = base.day + (r.closes[1] * 60 + Number(r.closes[2])) * MIN;
+      if (closes < base.ms - 15 * MIN) closes += DAY;
+      open = now < closes;
+    }
+
+    if (outdated && !(open && closes)) {
+      const days = Math.floor((now - base.day) / DAY);
+      return { kind: '', label: days === 1 ? 'Zeiten von gestern' : 'Zeiten vom ' + date(base.ms, base.offset), info: '' };
+    }
+    if (open === null) return { kind: '', label: '', info: '' };
+    if (!open) return { kind: 'shut', label: 'Geschlossen', info: opens ? 'öffnet um ' + clock(opens, base.offset) : '' };
+    if (!closes) return { kind: 'open', label: 'Geöffnet', info: '' };
+    const left = Math.ceil((closes - now) / MIN);
+    return left > SOON_MIN
+      ? { kind: 'open', label: 'Geöffnet', info: 'bis ' + clock(closes, base.offset) }
+      : { kind: 'soon', label: 'Schließt bald', info: 'noch ' + left + ' Min.' };
+  }
+
+  function ago(ms) {
+    const m = Math.floor(ms / MIN), h = Math.floor(m / 60), d = Math.floor(h / 24);
+    if (m < 1) return 'gerade eben';
+    if (m < 60) return 'vor ' + m + ' Min.';
+    if (h < 24) return 'vor ' + h + ' Std.';
+    return d === 1 ? 'vor 1 Tag' : 'vor ' + d + ' Tagen';
+  }
+
+  /* ---------- Anzeige ---------- */
+  // Schreibt nur bei Änderungen ins Dokument, damit nichts flackert
+  function put(node, text) {
+    if (node.textContent !== text) node.textContent = text;
+    if (node.hidden !== !text) node.hidden = !text;
+  }
+
+  // Läuft regelmäßig: relative Uhrzeit und Öffnungsstatus
+  function tick() {
+    if (!search) return;
+    const now = Date.now(), when = search.when;
+    if (when) {
+      const days = Math.floor((now - when.day) / DAY), time = clock(when.ms, when.offset) + ' Uhr';
+      put($('ago'), ago(now - when.ms));
+      put($('at'), (days < 1 ? '' : days === 1 ? 'gestern, ' : date(when.ms, when.offset) + ', ') + time);
+    } else {
+      put($('ago'), '');
+      put($('at'), 'Zeitpunkt der Suche unbekannt');
+    }
+    const today = now < search.base.day + DAY;
+    search.items.forEach((r, i) => {
+      const s = openState(r, now), row = rows[i];
+      if (!row) return;
+      put(row.state, s.label);
+      if (row.state.className !== 'state ' + s.kind) row.state.className = 'state ' + s.kind;
+      put(row.until, s.info);
+      put(row.today, r.hours ? (today ? 'Heute ' : '') + r.hours : s.label ? '' : 'Öffnungszeiten unbekannt');
+    });
+  }
+
+  function showBlank(title, text, keepHead) {
+    if (!keepHead) {
+      search = searchKey = null;
+      put($('place'), 'Restaurants in der Nähe');
+      put($('ago'), '');
+      put($('at'), '');
+    }
+    put($('emptyTitle'), title);
+    put($('emptyText'), text);
+    app.className = 'app blank';
+  }
+
+  function render() {
+    active = -1;
+    put($('place'), search.place || 'Restaurants in der Nähe');
+    put($('note'), search.note);
+    const box = document.createDocumentFragment();
+    rows = search.items.map((r, i) => {
+      const li = $('cardTpl').content.firstElementChild.cloneNode(true);
+      const q = s => li.querySelector(s);
+      const card = q('.card');
+      card.dataset.i = i;
+      q('.plate').textContent = r.no;
+      q('.name').textContent = r.name;
+      put(q('.go b'), r.minutes === null ? '' : r.minutes < 60 ? Math.round(r.minutes) + ' Min.' : Math.floor(r.minutes / 60) + ' Std. ' + Math.round(r.minutes % 60) + ' Min.');
+      put(q('.go span'), r.km === null ? '' : r.km < 1 ? Math.round(r.km * 100) * 10 + ' m' : comma(r.km, r.km < 10 ? 1 : 0) + ' km');
+      if (r.rating === null) q('.rate').hidden = true;
+      else {
+        q('.stars').style.setProperty('--fill', Math.max(0, Math.min(100, r.rating * 20)) + '%');
+        q('.rate b').textContent = comma(r.rating, 1);
+        q('.rate').setAttribute('aria-label', comma(r.rating, 1) + ' von 5 Sternen' + (r.reviews === null ? '' : ', ' + thousands(r.reviews) + ' Bewertungen'));
+        put(q('.rate span'), r.reviews === null ? '' : '(' + thousands(r.reviews) + ')');
+      }
+      if (r.price) {
+        const rest = document.createElement('i');
+        rest.textContent = '€€€€'.slice(r.price);
+        q('.price').textContent = '€€€€'.slice(0, r.price);
+        q('.price').appendChild(rest);
+        q('.price').setAttribute('aria-label', 'Preisniveau ' + r.price + ' von 4');
+      } else q('.price').hidden = true;
+      put(q('.food'), r.food);
+      put(q('.value'), r.value);
+      put(q('.addr'), r.address);
+      box.appendChild(li);
+      return { card: card, state: q('.state'), until: q('.until'), today: q('.today') };
+    });
+    $('cards').textContent = '';
+    $('cards').appendChild(box);
+    tick();
+
+    if (!search.items.length) {
+      showBlank('Keine Restaurants gefunden', 'Frag Jarvis nach einem anderen Ort oder einer anderen Küche.', true);
+      return;
+    }
+    app.className = 'app' + (search.items.some(r => r.at) ? '' : ' no-map');
+    list.scrollTop = 0;
+    renderMap();
+  }
+
+  /* ---------- Auswahl: Restaurantkarte und Pin gemeinsam hervorheben ---------- */
+  function select(i, fromMap) {
+    active = i;
+    rows.forEach((row, k) => {
+      row.card.classList.toggle('is-on', k === i);
+      row.card.setAttribute('aria-pressed', String(k === i));
+    });
+    markPins();
+    if (i < 0) return;
+    const card = rows[i].card, top = card.offsetTop, room = list.clientHeight - card.offsetHeight;
+    const hiddenPart = top < list.scrollTop || top > list.scrollTop + room;
+    if (fromMap || hiddenPart) list.scrollTo({ top: top - Math.max(room / 2, 8), behavior: 'smooth' });
+    if (!fromMap) revealPin(i);
+  }
+
+  /* ---------- Karte ---------- */
+  let leaflet = null, map = null, layer = null, pins = [];
+  let moved = false, auto = false;   // Ausschnitt von Hand verschoben / gerade automatisch gesetzt
+
+  function addTag(tag, props) {
+    return new Promise((resolve, reject) => {
+      const node = Object.assign(document.createElement(tag), props, { crossOrigin: 'anonymous', onload: resolve, onerror: reject });
+      document.head.insertBefore(node, document.head.firstChild);
+      setTimeout(reject, 12000);   // hängt ein CDN, kommt das nächste dran
+    });
+  }
+  // Lädt Leaflet vom ersten CDN, das antwortet. Schlägt beides fehl, folgt beim nächsten Neuladen ein neuer Versuch.
+  function loadLeaflet() {
+    if (!leaflet) {
+      leaflet = LEAFLET.hosts.reduce((chain, host) => chain.catch(() => Promise.all([
+        addTag('link', { rel: 'stylesheet', href: host + 'leaflet.css', integrity: LEAFLET.css }),
+        addTag('script', { src: host + 'leaflet.js', integrity: LEAFLET.js })
+      ])), Promise.reject());
+      leaflet.catch(() => { leaflet = null; });
+    }
+    return leaflet;
+  }
+
+  function renderMap() {
+    return loadLeaflet().then(() => {
+      if (!search || app.classList.contains('no-map') || app.classList.contains('blank')) return;
+      $('mapHint').hidden = true;
+      if (!map) buildMap();
+      snap();
+      map.invalidateSize({ animate: false });
+      pins = [];
+      fit();
+      drawPins();
+    }, () => { $('mapHint').hidden = false; });
+  }
+
+  function buildMap() {
+    map = L.map('map', {
+      // Gleiche Karte wie üblich, nur um TILE_SCALE größer gezeichnet
+      crs: L.extend({}, L.CRS.EPSG3857, {
+        scale: z => 256 * TILE_SCALE * Math.pow(2, z),
+        zoom: s => Math.log(s / 256 / TILE_SCALE) / Math.LN2
+      }),
+      minZoom: 4, maxZoom: 18, zoomControl: false, attributionControl: false
+    });
+    L.control.attribution({ prefix: false, position: 'bottomleft' }).addTo(map);
+    const Tiles = L.GridLayer.extend({
+      createTile: (c, done) => {
+        const tile = document.createElement('canvas'), img = new Image();
+        const url = 'https://tile.openstreetmap.org/' + c.z + '/' + c.x + '/' + c.y + '.png';
+        let wait = 15000;
+        tile.width = tile.height = 256;
+        img.crossOrigin = 'anonymous';
+        img.onload = () => { paintNight(tile.getContext('2d'), img); done(null, tile); };
+        // Funkloch: dieselbe Kachel später noch einmal holen, mit wachsendem Abstand
+        img.onerror = () => { setTimeout(() => { if (tile.parentNode) img.src = url; }, wait); wait *= 2; };
+        img.src = url;
+        return tile;
+      }
+    });
+    new Tiles({
+      tileSize: 256 * TILE_SCALE,
+      attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>-Mitwirkende'
+    }).addTo(map);
+    layer = L.layerGroup().addTo(map);
+    map.on('movestart', () => { if (!auto) moved = true; });
+    map.on('zoomend', placePins);
+    map.on('click', () => select(-1));
+    $('zoomIn').onclick = () => map.zoomIn();
+    $('zoomOut').onclick = () => map.zoomOut();
+    $('showAll').onclick = fit;
+    $('mapTools').hidden = false;
+    new ResizeObserver(() => {
+      if (!$('map').clientWidth || !pins.length) return;
+      snap();
+      map.invalidateSize({ animate: false });
+      if (moved) placePins(); else fit();
+    }).observe($('map').parentNode);
+  }
+
+  // Färbt eine helle OSM-Kachel einmalig zur Nachtkarte um: dunkles Land, helle Straßen, helle Schrift
+  function paintNight(ctx, img) {
+    ctx.drawImage(img, 0, 0);
+    const data = ctx.getImageData(0, 0, 256, 256), px = data.data;
+    for (let i = 0; i < px.length; i += 4) {
+      const r = px[i], g = px[i + 1], b = px[i + 2];
+      const hi = Math.max(r, g, b), lo = Math.min(r, g, b), light = .3 * r + .59 * g + .11 * b;
+      // Schrift und Linien umkehren, Wald, Wiesen und Wasser dunkel halten
+      let v = 24 + .9 * Math.max(0, 255 - hi - .8 * (hi - lo), 1.5 * (186 - light));
+      v += 72 * Math.max(0, (lo - 243) / 12);                                       // weiße Nebenstraßen
+      const major = r > 215 ? Math.max(0, Math.min(1, (r - b - 50) / 8)) : 0;       // farbige Hauptstraßen
+      const grey = light * .36, blue = Math.max(0, b - r), green = Math.max(0, g - Math.max(r, b));
+      px[i] = v + major * (grey + r * .3 - v);
+      px[i + 1] = v + blue * .35 + green * .22 + major * (grey + g * .3 - v);
+      px[i + 2] = v + 3 + blue * .7 + major * (grey + b * .3 - v);
+    }
+    ctx.putImageData(data, 0, 0);
+  }
+
+  function drawPins() {
+    layer.clearLayers();
+    pins = [];
+    if (search.origin) {
+      L.marker(search.origin, {
+        icon: L.divIcon({ className: 'me', iconSize: null, html: '<span class="me-dot"><svg class="ico"><use href="#i-me"/></svg></span>' }),
+        interactive: false, keyboard: false, zIndexOffset: -1000
+      }).addTo(layer);
+    }
+    search.items.forEach((r, i) => {
+      if (!r.at) return;
+      const marker = L.marker(r.at, {
+        icon: L.divIcon({ className: 'pin', iconSize: null, html: '<i class="pin-stem"></i><i class="pin-dot"></i><b class="plate">' + r.no + '</b>' })
+      }).addTo(layer).on('click', () => select(i, true));
+      marker.getElement().setAttribute('aria-label', 'Nummer ' + r.no + ', ' + r.name);
+      pins.push({ i: i, marker: marker, el: marker.getElement() });
+    });
+    markPins();
+    placePins();
+  }
+
+  function markPins() {
+    pins.forEach(p => {
+      p.el.classList.toggle('is-on', p.i === active);
+      p.marker.setZIndexOffset(p.i === active ? 1000 : 0);
+    });
+  }
+
+  // Karte auf ganze Pixel setzen, sonst entstehen feine Linien zwischen den Kacheln
+  function snap() {
+    const top = $('map').parentNode.getBoundingClientRect().top;
+    $('map').style.top = Math.ceil(top) - top + 'px';
+  }
+
+  const rem = () => parseFloat(getComputedStyle(document.documentElement).fontSize);
+  // Ränder, in denen keine Nummer liegen soll (rechts sitzen die Knöpfe)
+  const edges = u => ({ paddingTopLeft: [2.2 * u, 3.9 * u], paddingBottomRight: [5.4 * u, 2.2 * u] });
+
+  // Ausschnitt mit allen Pins. Ein weit entfernter Standort bleibt außen vor, sonst wären alle Pins ein Punkt.
+  function fit() {
+    const food = search.items.filter(r => r.at).map(r => r.at);
+    let all = search.origin ? food.concat([search.origin]) : food;
+    if (search.origin && Math.min(16, map.getBoundsZoom(food)) - map.getBoundsZoom(all) > 4) all = food;
+    auto = true;
+    map.fitBounds(all, Object.assign({ animate: false, maxZoom: 16 }, edges(rem())));
+    auto = false;
+    moved = false;
+    placePins();
+  }
+
+  // Jede Nummer steht über ihrem Ort. Ist dort kein Platz, weicht sie aus, und die Linie zeigt auf den Ort.
+  function placePins() {
+    const u = rem(), size = 2.75 * u, lift = 2 * u, view = map.getSize(), placed = [];
+    const spots = pins.map(p => map.latLngToContainerPoint(p.marker.getLatLng()));
+    const me = search.origin && map.latLngToContainerPoint(search.origin);
+    const touch = (a, b, reach) => Math.abs(a.x - b.x) < reach && Math.abs(a.y - b.y) < reach;
+    pins.forEach((p, i) => {
+      let best = null;
+      for (let n = 0; n < 72; n++) {                       // 6 Abstände mit je 12 Richtungen, oben zuerst
+        const ring = Math.floor(n / 12), k = n % 12, r = lift * (1 + ring * .6);
+        const turn = (k % 2 ? 1 : -1) * Math.ceil(k / 2) * Math.PI / 6;
+        const c = { dx: Math.sin(turn) * r, dy: -Math.cos(turn) * r };
+        c.x = spots[i].x + c.dx;
+        c.y = spots[i].y + c.dy;
+        c.cost = ring * 2 + Math.abs(turn);
+        placed.forEach(o => { if (touch(c, o, size)) c.cost += 100; });
+        spots.forEach((s, j) => { if (j !== i && touch(c, s, size / 2 + .3 * u)) c.cost += 30; });
+        if (me && touch(c, me, size / 2 + .9 * u)) c.cost += 30;
+        if (c.x < size / 2 || c.y < size / 2 || c.x > view.x - size / 2 || c.y > view.y - size / 2) c.cost += 20;
+        if (!best || c.cost < best.cost) best = c;
+      }
+      placed.push(best);
+      const css = p.el.style;
+      css.setProperty('--x', best.dx.toFixed(1) + 'px');
+      css.setProperty('--y', best.dy.toFixed(1) + 'px');
+      css.setProperty('--len', Math.hypot(best.dx, best.dy).toFixed(1) + 'px');
+      css.setProperty('--turn', Math.atan2(best.dy, best.dx).toFixed(3) + 'rad');
+    });
+  }
+
+  function revealPin(i) {
+    const pin = pins.find(p => p.i === i);
+    if (pin) map.panInside(pin.marker.getLatLng(), edges(rem()));
+  }
+
+  /* ---------- Laden ---------- */
+  let buttonTimer = 0;
+  function button(text, busy) {
+    clearTimeout(buttonTimer);
+    $('reloadText').textContent = text;
+    $('reload').classList.toggle('busy', Boolean(busy));
+    if (!busy && text !== 'Neu laden') buttonTimer = setTimeout(button, 2500, 'Neu laden');
+  }
+
+  async function load(manual) {
+    if (request && !manual) return;
+    if (request) request.abort();
+    const mine = request = new AbortController();
+    const timeout = setTimeout(() => mine.abort(), 15000);
+    if (manual) button('Lädt …', true);
+
+    let text = null, gone = false;
+    try {
+      const res = await fetch(DATA_URL + '?t=' + Date.now(), { cache: 'no-store', signal: mine.signal });
+      gone = res.status === 404;
+      if (res.ok) text = await res.text();
+      else if (gone) text = '';
+    } catch (err) { /* offline oder Zeitüberschreitung */ }
+    clearTimeout(timeout);
+    if (mine !== request) return;
+    request = null;
+
+    $('net').hidden = text !== null || !search;
+    const fresh = text === null ? false : accept(text, gone, manual);
+    if (text === null && !search) showBlank('Keine Verbindung', 'Sobald das Internet wieder da ist, lädt die Seite von selbst.');
+    if (manual) button(text === null ? 'Kein Netz' : fresh || !search ? 'Neu laden' : 'Ist aktuell');
+    if (search && !map && !fresh && !app.classList.contains('no-map')) renderMap();
+  }
+
+  // Übernimmt die Antwort. Gleicher created_at-Wert heißt: nichts anfassen.
+  // Nur der Knopf zeichnet auch dann neu, wenn sich der Inhalt ohne neuen created_at-Wert geändert hat.
+  function accept(text, gone, manual) {
+    let data = null;
+    if (text.trim()) {
+      try { data = JSON.parse(text); }
+      catch (err) {
+        if (!search) showBlank('Die Suche ist nicht lesbar', 'latest.json ist unvollständig. Bitte Jarvis, die Suche zu wiederholen.');
+        return false;
+      }
+    }
+    missing = gone ? missing + 1 : 0;
+    if (!data || !(data.created_at || data.query_location || (data.restaurants || []).length)) {
+      // Ein einzelner 404 während der Veröffentlichung leert die Anzeige noch nicht
+      if (!search || missing !== 1) showBlank('Noch keine Suche – frag Jarvis nach Restaurants', 'Neue Ergebnisse erscheinen hier von selbst.');
+      return false;
+    }
+    const key = str(data.created_at) || text;
+    if (key === searchKey && !(manual && text !== searchText)) return false;
+    search = normalize(data);
+    searchKey = key;
+    searchText = text;
+    render();
+    return true;
+  }
+
+  /* ---------- Bedienung ---------- */
+  $('reload').onclick = () => load(true);
+  $('cards').addEventListener('click', e => {
+    const card = e.target.closest('.card');
+    if (card) select(Number(card.dataset.i));
+  });
+  $('cards').addEventListener('keydown', e => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    e.target.click();
+  });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); load(); } });
+  window.addEventListener('online', () => load());
+  setInterval(() => { if (!document.hidden) load(); }, RELOAD_MS);
+  setInterval(tick, 10000);
+  load();
+  loadLeaflet();
+})();
+</script>
+</body>
+</html>
